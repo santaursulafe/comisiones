@@ -1,0 +1,826 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WorkSync - Gestión y Asistencia</title>
+
+    <!-- 1. Tailwind CSS para los estilos -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style type="text/tailwindcss">
+        @layer components {
+            .btn-primary { @apply bg-blue-600 text-white px-4 py-2 rounded-lg font-medium hover:bg-blue-700 transition-colors flex items-center justify-center gap-2; }
+            .btn-secondary { @apply bg-white border border-gray-300 text-gray-700 px-4 py-2 rounded-lg font-medium hover:bg-gray-50 transition-colors flex items-center justify-center gap-2; }
+            .input-field { @apply w-full border border-gray-300 rounded-lg px-3 py-2 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition-all; }
+        }
+        .animate-fade-in { animation: fadeIn 0.3s ease-in-out; }
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(5px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+    </style>
+
+    <!-- 2. Mapa de Importaciones (Librerías de React y Firebase) -->
+    <script type="importmap">
+        {
+            "imports": {
+                 "react":              "https://esm.sh/react@18.2.0",
+    "react-dom":          "https://esm.sh/react-dom@18.2.0",
+    "react-dom/client":   "https://esm.sh/react-dom@18.2.0/client",
+    "react/jsx-runtime":  "https://esm.sh/react@18.2.0/jsx-runtime",
+    "react/jsx-dev-runtime": "https://esm.sh/react@18.2.0/jsx-dev-runtime",
+    "lucide-react":       "https://esm.sh/lucide-react@0.344.0",
+    "firebase/app":       "https://www.gstatic.com/firebasejs/10.8.1/firebase-app.js",
+    "firebase/auth":      "https://www.gstatic.com/firebasejs/10.8.1/firebase-auth.js",
+    "firebase/firestore": "https://www.gstatic.com/firebasejs/10.8.1/firebase-firestore.js"
+            }
+        }
+    </script>
+
+    <!-- 3. Compilador de React (Babel) para el navegador -->
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+</head>
+<body class="bg-gray-100 font-sans text-gray-800">
+    
+    <!-- Contenedor donde se inyectará la aplicación -->
+    <div id="root"></div>
+
+    <!-- 4. LÓGICA DE LA APLICACIÓN (REACT + FIREBASE) -->
+    <script type="text/babel" data-type="module">
+        import React, { useState, useEffect, useMemo, useRef } from 'react';
+        import { createRoot } from 'react-dom/client';
+        
+        // Importar Firebase
+        import { initializeApp } from 'firebase/app';
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from 'firebase/auth';
+        import { getFirestore, collection, doc, setDoc, onSnapshot, writeBatch, serverTimestamp, query, updateDoc, deleteDoc } from 'firebase/firestore';
+        
+        // Importar Iconos
+        import { 
+            Users, Calendar, CheckSquare, ScanLine, LayoutDashboard, 
+            Upload, Plus, Save, Trash2, Search, Check, AlertCircle, X, Download,
+            Edit2, ChevronDown, ChevronRight, Activity, FileText, Lock
+        } from 'lucide-react';
+
+
+        // =========================================================================
+        // --- CONFIGURACIÓN DE TU FIREBASE (PEGAR AQUÍ TUS CREDENCIALES) ---
+        // =========================================================================
+        const miFirebaseConfig = {
+       apiKey: "AIzaSyBMJSAZQN7lIhPoibXx0UPnf-BZsmVOKqc",
+  authDomain: "app-sshh.firebaseapp.com",
+  projectId: "app-sshh",
+  storageBucket: "app-sshh.firebasestorage.app",
+  messagingSenderId: "815313982916",
+  appId: "1:815313982916:web:a4bd87417998eeb7488091",
+  measurementId: "G-P1FSMPYGF8"
+        };
+
+        // Lógica dual: Usa la configuración local si estás en tu propia web, 
+        // o usa la configuración del Canvas de prueba si estás previsualizando aquí.
+        const isCanvasEnv = typeof __firebase_config !== 'undefined';
+        const finalConfig = isCanvasEnv ? JSON.parse(__firebase_config) : miFirebaseConfig;
+
+        // Inicialización
+        const app = initializeApp(finalConfig);
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+
+        // Rutas Inteligentes: Usa las rutas estándar en tu proyecto final, 
+        // y las rutas protegidas en el entorno de prueba de Canvas.
+        const getPath = (col) => isCanvasEnv 
+            ? collection(db, 'artifacts', __app_id, 'public', 'data', col) 
+            : collection(db, col);
+            
+        const getDocPath = (col, id) => isCanvasEnv 
+            ? doc(db, 'artifacts', __app_id, 'public', 'data', col, id) 
+            : doc(db, col, id);
+
+        // =========================================================================
+        // COMPONENTE PRINCIPAL (APP)
+        // =========================================================================
+        function App() {
+            const [user, setUser] = useState(null);
+            const [loadingAuth, setLoadingAuth] = useState(true);
+            const [view, setView] = useState('dashboard');
+            const [role, setRole] = useState(null);
+
+            // Estado global de datos
+            const [trabajadores, setTrabajadores] = useState([]);
+            const [actividades, setActividades] = useState([]);
+            const [comisiones, setComisiones] = useState([]);
+            const [asignaciones, setAsignaciones] = useState([]);
+            const [asistencias, setAsistencias] = useState([]);
+
+            // Autenticación inicial
+            useEffect(() => {
+                const initAuth = async () => {
+                try {
+                    if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+                        await signInWithCustomToken(auth, __initial_auth_token);
+                    } else {
+                        await signInAnonymously(auth);
+                    }
+                } catch (err) {
+                    console.error("Error de autenticación:", err);
+                }
+                };
+                initAuth();
+
+                const unsubscribe = onAuthStateChanged(auth, (u) => {
+                    setUser(u);
+                    setLoadingAuth(false);
+                });
+                return () => unsubscribe();
+            }, []);
+
+            // Suscripciones a Firestore en Tiempo Real
+            useEffect(() => {
+                if (!user) return;
+
+                const unsubTrabajadores = onSnapshot(getPath('trabajadores'), 
+                    (snap) => setTrabajadores(snap.docs.map(d => ({ id: d.id, ...d.data() }))),
+                    (err) => console.error(err)
+                );
+                const unsubActividades = onSnapshot(getPath('actividades'), 
+                    (snap) => setActividades(snap.docs.map(d => ({ id: d.id, ...d.data() }))),
+                    (err) => console.error(err)
+                );
+                const unsubComisiones = onSnapshot(getPath('comisiones'), 
+                    (snap) => setComisiones(snap.docs.map(d => ({ id: d.id, ...d.data() }))),
+                    (err) => console.error(err)
+                );
+                const unsubAsignaciones = onSnapshot(getPath('asignaciones'), 
+                    (snap) => setAsignaciones(snap.docs.map(d => ({ id: d.id, ...d.data() }))),
+                    (err) => console.error(err)
+                );
+                const unsubAsistencias = onSnapshot(getPath('asistencias'), 
+                    (snap) => setAsistencias(snap.docs.map(d => ({ id: d.id, ...d.data() }))),
+                    (err) => console.error(err)
+                );
+
+                return () => {
+                    unsubTrabajadores(); unsubActividades(); unsubComisiones(); 
+                    unsubAsignaciones(); unsubAsistencias();
+                };
+            }, [user]);
+
+            if (loadingAuth) return <div className="flex h-screen items-center justify-center bg-gray-50"><div className="animate-spin rounded-full h-12 w-12 border-b-2 border-blue-600"></div></div>;
+            if (!user) return <div className="flex h-screen items-center justify-center">No autenticado</div>;
+
+            // Pantalla de Login (Si no hay rol seleccionado)
+            if (!role) {
+                return <LoginScreen setRole={setRole} setView={setView} />;
+            }
+
+            return (
+                <div className="flex h-screen bg-gray-100 font-sans text-gray-800">
+                {/* Sidebar */}
+                <aside className="w-64 bg-white border-r border-gray-200 flex flex-col hidden md:flex">
+                    <div className="p-6 border-b border-gray-200">
+                    <h1 className="text-xl font-bold text-blue-700 flex items-center gap-2">
+                        <CheckSquare size={24} /> WorkSync
+                    </h1>
+                    <p className="text-xs text-gray-500 mt-1">Gestión y Asistencia</p>
+                    <span className="inline-block mt-2 px-2 py-1 bg-blue-100 text-blue-800 text-[10px] font-bold rounded-full uppercase">
+                        Perfil: {role}
+                    </span>
+                    </div>
+                    <nav className="flex-1 p-4 space-y-1">
+                    {role === 'admin' && (
+                        <>
+                        <NavItem icon={<LayoutDashboard size={20} />} label="Dashboard" active={view === 'dashboard'} onClick={() => setView('dashboard')} />
+                        <NavItem icon={<Users size={20} />} label="Trabajadores" active={view === 'trabajadores'} onClick={() => setView('trabajadores')} />
+                        <NavItem icon={<Calendar size={20} />} label="Actividades" active={view === 'actividades'} onClick={() => setView('actividades')} />
+                        </>
+                    )}
+                    <NavItem icon={<ScanLine size={20} />} label="Escanear Asistencia" active={view === 'escaner'} onClick={() => setView('escaner')} />
+                    {role === 'admin' && (
+                        <NavItem icon={<FileText size={20} />} label="Reportes" active={view === 'reportes'} onClick={() => setView('reportes')} />
+                    )}
+                    </nav>
+                    <div className="p-4 border-t border-gray-200">
+                    <button 
+                        onClick={() => setRole(null)} 
+                        className="w-full flex items-center justify-center gap-2 text-sm text-red-600 hover:bg-red-50 p-2 rounded-lg transition-colors font-medium"
+                    >
+                        Cerrar Sesión
+                    </button>
+                    </div>
+                </aside>
+
+                {/* Main Content */}
+                <main className="flex-1 overflow-y-auto">
+                    {/* Mobile Header */}
+                    <header className="md:hidden bg-white border-b p-4 flex justify-between items-center">
+                    <div>
+                        <h1 className="text-lg font-bold text-blue-700">WorkSync</h1>
+                        <span className="text-[10px] bg-blue-100 text-blue-800 px-2 py-0.5 rounded-full uppercase font-bold">{role}</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                        <select 
+                        className="p-2 border rounded text-sm max-w-[140px]" 
+                        value={view} 
+                        onChange={(e) => setView(e.target.value)}
+                        >
+                        {role === 'admin' && <option value="dashboard">Dashboard</option>}
+                        {role === 'admin' && <option value="trabajadores">Trabajadores</option>}
+                        {role === 'admin' && <option value="actividades">Actividades</option>}
+                        <option value="escaner">Escaner</option>
+                        {role === 'admin' && <option value="reportes">Reportes</option>}
+                        </select>
+                        <button onClick={() => setRole(null)} className="text-red-500 text-xs font-bold p-2 border border-red-200 bg-red-50 rounded">Salir</button>
+                    </div>
+                    </header>
+
+                    <div className="p-4 md:p-8">
+                    {view === 'dashboard' && role === 'admin' && <DashboardStats trabajadores={trabajadores} actividades={actividades} comisiones={comisiones} asignaciones={asignaciones} asistencias={asistencias} />}
+                    {view === 'trabajadores' && role === 'admin' && <TrabajadoresView trabajadores={trabajadores} />}
+                    {view === 'actividades' && role === 'admin' && <ActividadesView actividades={actividades} comisiones={comisiones} trabajadores={trabajadores} asignaciones={asignaciones} />}
+                    {view === 'escaner' && <EscanerView actividades={actividades} comisiones={comisiones} asignaciones={asignaciones} asistencias={asistencias} trabajadores={trabajadores} />}
+                    {view === 'reportes' && role === 'admin' && <ReportesView actividades={actividades} comisiones={comisiones} asignaciones={asignaciones} asistencias={asistencias} trabajadores={trabajadores} />}
+                    </div>
+                </main>
+                </div>
+            );
+        }
+
+        // =========================================================================
+        // PANTALLAS DE LA APP
+        // =========================================================================
+
+        function LoginScreen({ setRole, setView }) {
+            const [loginType, setLoginType] = useState(null);
+            const [password, setPassword] = useState('');
+            const [error, setError] = useState('');
+
+            const handleLogin = (e) => {
+                e.preventDefault();
+                setError('');
+                if (loginType === 'admin' && password === 'sufe2026') {
+                    setRole('admin'); setView('dashboard');
+                } else if (loginType === 'asistente' && password === 'asis2026') {
+                    setRole('asistente'); setView('escaner');
+                } else {
+                    setError('Contraseña incorrecta');
+                }
+            };
+
+            const handleBack = () => { setLoginType(null); setPassword(''); setError(''); };
+
+            return (
+                <div className="flex h-screen items-center justify-center bg-gray-50 p-4">
+                <div className="bg-white p-8 rounded-xl shadow-lg max-w-md w-full border border-gray-100">
+                    <div className="flex flex-col items-center mb-8">
+                    <div className="p-4 bg-blue-50 text-blue-600 rounded-full mb-4"><Lock size={32} /></div>
+                    <h1 className="text-2xl font-bold text-gray-800">Acceso a WorkSync</h1>
+                    <p className="text-sm text-gray-500 mt-1">Selecciona tu perfil de ingreso</p>
+                    </div>
+                    
+                    {!loginType ? (
+                    <div className="space-y-4 animate-fade-in">
+                        <button onClick={() => setLoginType('admin')} className="w-full flex items-center justify-between p-4 border border-blue-200 hover:border-blue-500 rounded-xl hover:bg-blue-50 transition-colors">
+                            <div className="flex items-center gap-4">
+                                <div className="bg-blue-100 p-3 rounded-lg text-blue-600"><Users size={24} /></div>
+                                <div className="text-left"><h3 className="font-bold text-gray-800">Administrador</h3><p className="text-xs text-gray-500">Gestión total del sistema</p></div>
+                            </div>
+                            <ChevronRight className="text-gray-400" />
+                        </button>
+                        <button onClick={() => setLoginType('asistente')} className="w-full flex items-center justify-between p-4 border border-green-200 hover:border-green-500 rounded-xl hover:bg-green-50 transition-colors">
+                            <div className="flex items-center gap-4">
+                                <div className="bg-green-100 p-3 rounded-lg text-green-600"><ScanLine size={24} /></div>
+                                <div className="text-left"><h3 className="font-bold text-gray-800">Lector de Asistencia</h3><p className="text-xs text-gray-500">Solo módulo de escáner</p></div>
+                            </div>
+                            <ChevronRight className="text-gray-400" />
+                        </button>
+                    </div>
+                    ) : (
+                    <form onSubmit={handleLogin} className="space-y-4 animate-fade-in">
+                        <div className="flex items-center justify-center gap-2 mb-6">
+                            <span className="text-sm text-gray-600">Perfil seleccionado:</span>
+                            <span className={`px-3 py-1 rounded-full text-xs font-bold uppercase ${loginType === 'admin' ? 'bg-blue-100 text-blue-800' : 'bg-green-100 text-green-800'}`}>
+                                {loginType === 'admin' ? 'Administrador' : 'Lector'}
+                            </span>
+                        </div>
+                        <div>
+                            <label className="block text-sm font-medium text-gray-700 mb-1">Contraseña</label>
+                            <input type="password" className="input-field" value={password} onChange={e => setPassword(e.target.value)} placeholder="Ingresa la contraseña" required autoFocus />
+                        </div>
+                        {error && <div className="text-red-500 text-sm bg-red-50 p-3 rounded font-medium text-center">{error}</div>}
+                        <button type="submit" className="btn-primary w-full py-3 mt-4 text-lg">Iniciar Sesión</button>
+                        <button type="button" onClick={handleBack} className="w-full text-sm text-gray-500 hover:text-gray-800 mt-4 text-center py-2">← Volver a elegir perfil</button>
+                    </form>
+                    )}
+                </div>
+                </div>
+            );
+        }
+
+        function DashboardStats({ trabajadores, actividades, comisiones, asignaciones, asistencias }) {
+            const [expandedAct, setExpandedAct] = useState(null);
+            const [expandedComs, setExpandedComs] = useState({});
+            const [isGenerating, setIsGenerating] = useState(false);
+
+            const hoy = new Date().toISOString().split('T')[0];
+            const vigentes = actividades.filter(a => a.fechaFin >= hoy).sort((a, b) => a.fechaInicio.localeCompare(b.fechaInicio));
+            const toggleComision = (comId) => { setExpandedComs(prev => ({ ...prev, [comId]: !prev[comId] })); };
+
+            const descargarDetalleActividad = async (e, act) => {
+                e.stopPropagation();
+                setIsGenerating(true);
+                try {
+                if (!window.jspdf) {
+                    await new Promise(resolve => {
+                    const script1 = document.createElement('script'); script1.src = "https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"; document.body.appendChild(script1);
+                    script1.onload = () => { const script2 = document.createElement('script'); script2.src = "https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.31/jspdf.plugin.autotable.min.js"; document.body.appendChild(script2); script2.onload = resolve; };
+                    });
+                }
+                const { jsPDF } = window.jspdf; const doc = new jsPDF();
+                
+                doc.setFontSize(18); doc.text("Detalle de Actividad y Participantes", 14, 20);
+                doc.setFontSize(11); doc.text(`Actividad: ${act.nombre}`, 14, 30); doc.text(`Fecha: ${act.fechaInicio} al ${act.fechaFin}`, 14, 36);
+                if (act.descripcion) doc.text(`Descripción: ${act.descripcion}`, 14, 42);
+
+                const comsActividad = comisiones.filter(c => c.actividadId === act.id);
+                let currentY = act.descripcion ? 50 : 45;
+                if (comsActividad.length === 0) doc.text("No hay comisiones registradas en esta actividad.", 14, currentY);
+
+                comsActividad.forEach((com, index) => {
+                    const asignados = asignaciones.filter(a => a.comisionId === com.id);
+                    doc.setFontSize(12); doc.setFont(undefined, 'bold'); doc.text(`Comisión: ${com.nombre}`, 14, currentY);
+                    doc.setFontSize(10); doc.setFont(undefined, 'normal'); doc.text(`Lugar: ${com.lugar} | Fecha y Hora: ${new Date(com.fechaHora).toLocaleString()}`, 14, currentY + 6);
+                    
+                    const tableData = asignados.map(asig => [asig.dni || '', asig.nombre || '', asig.cargo || '-']);
+                    if (tableData.length > 0) {
+                        doc.autoTable({ startY: currentY + 10, head: [['DNI', 'Nombre Completo', 'Cargo Asignado']], body: tableData, headStyles: { fillColor: [37, 99, 235] }, alternateRowStyles: { fillColor: [243, 244, 246] }, margin: { top: 10 } });
+                        currentY = doc.lastAutoTable.finalY + 15;
+                    } else {
+                        doc.setFontSize(10); doc.setTextColor(100); doc.text("Sin participantes asignados a esta comisión.", 14, currentY + 14); doc.setTextColor(0); currentY += 22;
+                    }
+                    if (currentY > 250 && index < comsActividad.length - 1) { doc.addPage(); currentY = 20; }
+                });
+                doc.save(`Planilla_${act.nombre.replace(/\s+/g, '_')}.pdf`);
+                } catch (error) { console.error("Error PDF:", error); alert("Hubo un error al generar el PDF."); } finally { setIsGenerating(false); }
+            };
+
+            return (
+                <div className="space-y-6">
+                <h2 className="text-2xl font-bold text-gray-800">Panel de Control</h2>
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+                    <StatCard title="Trabajadores Activos" value={trabajadores.filter(t => t.estado === 'activo').length} icon={<Users className="text-blue-500" />} />
+                    <StatCard title="Actividades Registradas" value={actividades.length} icon={<Calendar className="text-indigo-500" />} />
+                    <StatCard title="Comisiones Totales" value={comisiones.length} icon={<CheckSquare className="text-green-500" />} />
+                    <StatCard title="Asistencias Registradas" value={asistencias.length} icon={<ScanLine className="text-orange-500" />} />
+                </div>
+                <div className="mt-8">
+                    <h3 className="text-xl font-bold text-gray-800 mb-4 flex items-center gap-2"><Activity className="text-blue-600" /> Mapeo de Actividades Vigentes</h3>
+                    {vigentes.length === 0 ? <div className="bg-white p-8 rounded-lg shadow border border-gray-100 text-center text-gray-500">No hay actividades vigentes.</div> : (
+                    <div className="space-y-3">
+                        {vigentes.map(act => {
+                        const comisionesAct = comisiones.filter(c => c.actividadId === act.id);
+                        const isExpanded = expandedAct === act.id;
+                        return (
+                            <div key={act.id} className="bg-white rounded-lg shadow border border-gray-100 overflow-hidden transition-all">
+                            <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between cursor-pointer hover:bg-gray-50 gap-4" onClick={() => setExpandedAct(isExpanded ? null : act.id)}>
+                                <div className="flex-1"><h4 className="font-bold text-gray-800 text-lg">{act.nombre}</h4><p className="text-sm text-gray-500">{act.descripcion || 'Sin descripción'} • {act.fechaInicio} al {act.fechaFin}</p></div>
+                                <div className="flex items-center gap-3">
+                                <button onClick={(e) => descargarDetalleActividad(e, act)} className="flex items-center gap-1 bg-white border border-gray-300 text-gray-700 hover:bg-gray-100 px-3 py-1.5 rounded-md text-xs font-bold transition-colors shadow-sm" title="Descargar PDF">
+                                    {isGenerating ? <div className="animate-spin rounded-full h-3.5 w-3.5 border-b-2 border-gray-700"></div> : <Download size={16} />} PDF Detalles
+                                </button>
+                                <span className="px-3 py-1 bg-blue-100 text-blue-800 rounded-full text-xs font-bold hidden sm:inline-block">{comisionesAct.length} Comisiones</span>
+                                {isExpanded ? <ChevronDown className="text-gray-400" /> : <ChevronRight className="text-gray-400" />}
+                                </div>
+                            </div>
+                            {isExpanded && (
+                                <div className="bg-gray-50 p-4 border-t border-gray-100">
+                                {comisionesAct.length === 0 ? <p className="text-sm text-gray-500 text-center py-2">No hay comisiones asignadas.</p> : (
+                                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                                    {comisionesAct.map(com => {
+                                        const asignadosCom = asignaciones.filter(a => a.comisionId === com.id);
+                                        const asistenciasCount = asistencias.filter(a => a.comisionId === com.id).length;
+                                        const porcentaje = asignadosCom.length === 0 ? 0 : Math.round((asistenciasCount / asignadosCom.length) * 100);
+                                        return (
+                                        <div key={com.id} className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm flex flex-col">
+                                            <h5 className="font-bold text-sm text-gray-800">{com.nombre}</h5>
+                                            <p className="text-xs text-gray-500 mb-3">{com.lugar} • {new Date(com.fechaHora).toLocaleString()}</p>
+                                            <div className="mt-auto space-y-1">
+                                            <div className="flex justify-between text-xs"><span className="text-gray-600">Asignados:</span><span className="font-bold">{asignadosCom.length}</span></div>
+                                            <div className="flex justify-between text-xs"><span className="text-gray-600">Asistencias:</span><span className="font-bold text-green-600">{asistenciasCount}</span></div>
+                                            <div className="w-full bg-gray-200 rounded-full h-1.5 mt-2"><div className="bg-green-500 h-1.5 rounded-full transition-all" style={{ width: `${porcentaje}%` }}></div></div>
+                                            <div className="mt-4 pt-3 border-t border-gray-100">
+                                                <button onClick={() => toggleComision(com.id)} className="text-blue-600 text-xs font-bold hover:underline w-full text-left flex justify-between items-center">
+                                                {expandedComs[com.id] ? 'Ocultar Participantes' : 'Ver Participantes'} {expandedComs[com.id] ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                                                </button>
+                                                {expandedComs[com.id] && (
+                                                <div className="mt-3 bg-gray-50 border border-gray-200 rounded p-2 max-h-40 overflow-y-auto">
+                                                    {asignadosCom.length === 0 ? <p className="text-xs text-gray-400 text-center italic">Nadie asignado</p> : (
+                                                    <ul className="space-y-1">
+                                                        {asignadosCom.map(asig => (
+                                                        <li key={asig.id} className="text-xs border-b border-gray-200 last:border-0 pb-1 flex justify-between items-center gap-2"><span className="font-medium text-gray-700 truncate">{asig.nombre}</span></li>
+                                                        ))}
+                                                    </ul>
+                                                    )}
+                                                </div>
+                                                )}
+                                            </div>
+                                            </div>
+                                        </div>
+                                        );
+                                    })}
+                                    </div>
+                                )}
+                                </div>
+                            )}
+                            </div>
+                        );
+                        })}
+                    </div>
+                    )}
+                </div>
+                </div>
+            );
+        }
+
+        function TrabajadoresView({ trabajadores }) {
+            const [showAdd, setShowAdd] = useState(false);
+            const [filtro, setFiltro] = useState('');
+            const [editingId, setEditingId] = useState(null);
+
+            const procesarCSV = (e) => {
+                const file = e.target.files[0]; if (!file) return;
+                const reader = new FileReader();
+                reader.onload = async (event) => {
+                const lines = event.target.result.split('\n'); const batch = writeBatch(db); let count = 0;
+                for (let i = 1; i < lines.length; i++) {
+                    if (!lines[i].trim()) continue;
+                    const [dni, nombre, estadoInput] = lines[i].split(',').map(s => s?.trim());
+                    if (dni && nombre) {
+                    batch.set(getDocPath('trabajadores', dni), { dni, nombre: nombre.toUpperCase(), estado: estadoInput ? estadoInput.toLowerCase() : 'activo', createdAt: Date.now() }, { merge: true }); count++;
+                    }
+                }
+                if (count > 0) { await batch.commit(); alert(`Importados ${count} registros.`); } e.target.value = '';
+                }; reader.readAsText(file);
+            };
+
+            const agregarManual = async (e) => {
+                e.preventDefault(); const fd = new FormData(e.target); const dni = fd.get('dni');
+                await setDoc(getDocPath('trabajadores', dni), { dni, nombre: fd.get('nombre').toUpperCase(), estado: fd.get('estado') || 'activo', createdAt: Date.now() }); setShowAdd(false);
+            };
+
+            const guardarEdicion = async (e, id) => {
+                e.preventDefault(); const fd = new FormData(e.target);
+                await updateDoc(getDocPath('trabajadores', id), { nombre: fd.get('nombre').toUpperCase(), estado: fd.get('estado') }); setEditingId(null);
+            };
+
+            const eliminarTrabajador = async (id, nombre) => {
+                if (window.confirm(`¿Eliminar a ${nombre}?`)) { await deleteDoc(getDocPath('trabajadores', id)); }
+            };
+
+            const filtered = trabajadores.filter(t => (t.nombre || '').toLowerCase().includes(filtro.toLowerCase()) || (t.dni || '').includes(filtro));
+
+            return (
+                <div className="space-y-6">
+                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+                    <h2 className="text-2xl font-bold text-gray-800">Gestión de Personal</h2>
+                    <div className="flex gap-2">
+                    <label className="btn-secondary cursor-pointer"><Upload size={18} /> Importar CSV <input type="file" accept=".csv" className="hidden" onChange={procesarCSV} /></label>
+                    <button onClick={() => setShowAdd(!showAdd)} className="btn-primary"><Plus size={18} /> Nuevo Registro</button>
+                    </div>
+                </div>
+
+                {showAdd && (
+                    <form onSubmit={agregarManual} className="bg-white p-4 rounded-lg shadow border border-gray-100 flex flex-wrap gap-4 items-end">
+                    <div className="flex-1 min-w-[200px]"><label className="block text-sm mb-1">DNI</label><input required name="dni" className="input-field" /></div>
+                    <div className="flex-1 min-w-[200px]"><label className="block text-sm mb-1">Nombre Completo</label><input required name="nombre" className="input-field" /></div>
+                    <div className="flex-1 min-w-[150px]"><label className="block text-sm mb-1">Estado</label><select name="estado" className="input-field text-sm h-[42px]"><option value="activo">Activo</option><option value="inactivo">Inactivo</option></select></div>
+                    <button type="submit" className="btn-primary h-[42px]"><Save size={18} /> Guardar</button>
+                    </form>
+                )}
+
+                <div className="bg-white rounded-lg shadow border border-gray-100 overflow-hidden">
+                    <div className="p-4 border-b border-gray-100">
+                    <div className="relative max-w-md"><Search className="absolute left-3 top-3 text-gray-400" size={18} /><input type="text" placeholder="Buscar por DNI o nombre..." className="input-field pl-10" value={filtro} onChange={e => setFiltro(e.target.value)} /></div>
+                    </div>
+                    <div className="overflow-x-auto">
+                    <table className="w-full text-left text-sm">
+                        <thead className="bg-gray-50 text-gray-600"><tr><th className="p-4">DNI</th><th className="p-4">Nombre</th><th className="p-4">Estado</th><th className="p-4 text-center">Acciones</th></tr></thead>
+                        <tbody>
+                        {filtered.map(t => (
+                            <tr key={t.id} className="border-t border-gray-100 hover:bg-gray-50">
+                            {editingId === t.id ? (
+                                <td colSpan="4" className="p-0">
+                                <form onSubmit={(e) => guardarEdicion(e, t.id)} className="flex items-center gap-4 p-3 bg-blue-50">
+                                    <div className="font-bold w-[100px] pl-2">{t.dni}</div><input required name="nombre" defaultValue={t.nombre} className="input-field py-1.5 flex-1" />
+                                    <select name="estado" defaultValue={t.estado} className="input-field py-1.5 w-32"><option value="activo">Activo</option><option value="inactivo">Inactivo</option></select>
+                                    <div className="flex items-center gap-2 pr-2"><button type="submit" className="btn-primary py-1.5 px-3 text-xs"><Check size={16} /> Guardar</button><button type="button" onClick={() => setEditingId(null)} className="btn-secondary py-1.5 px-3 text-xs border-red-200 text-red-600 hover:bg-red-50"><X size={16} /> Cancelar</button></div>
+                                </form>
+                                </td>
+                            ) : (
+                                <>
+                                <td className="p-4 font-medium">{t.dni}</td><td className="p-4">{t.nombre}</td>
+                                <td className="p-4"><span className={`px-2 py-1 rounded-full text-xs ${t.estado === 'activo' ? 'bg-green-100 text-green-700' : 'bg-red-100 text-red-700'}`}>{t.estado === 'activo' ? 'Activo' : 'Inactivo'}</span></td>
+                                <td className="p-4"><div className="flex items-center justify-center gap-3"><button onClick={() => setEditingId(t.id)} className="text-gray-400 hover:text-blue-600" title="Editar"><Edit2 size={18} /></button><button onClick={() => eliminarTrabajador(t.id, t.nombre)} className="text-gray-400 hover:text-red-600" title="Eliminar"><Trash2 size={18} /></button></div></td>
+                                </>
+                            )}
+                            </tr>
+                        ))}
+                        {filtered.length === 0 && <tr><td colSpan="4" className="p-8 text-center text-gray-500">No hay registros</td></tr>}
+                        </tbody>
+                    </table>
+                    </div>
+                </div>
+                </div>
+            );
+        }
+
+        function ActividadesView({ actividades, comisiones, trabajadores, asignaciones }) {
+            const [selectedAct, setSelectedAct] = useState(null); const [selectedCom, setSelectedCom] = useState(null);
+            const [editingAct, setEditingAct] = useState(null); const [editingCom, setEditingCom] = useState(null);
+            const comisionesFiltradas = comisiones.filter(c => c.actividadId === selectedAct?.id);
+
+            const guardarActividad = async (e) => {
+                e.preventDefault(); const fd = new FormData(e.target);
+                const data = { nombre: fd.get('nombre'), descripcion: fd.get('descripcion'), fechaInicio: fd.get('fechaInicio'), fechaFin: fd.get('fechaFin') };
+                if (editingAct) { await updateDoc(getDocPath('actividades', editingAct.id), { ...data, updatedAt: Date.now() }); setEditingAct(null); } 
+                else { await setDoc(getDocPath('actividades', `act_${Date.now()}`), { ...data, createdAt: Date.now() }); } e.target.reset();
+            };
+
+            const guardarComision = async (e) => {
+                e.preventDefault(); const fd = new FormData(e.target);
+                const data = { nombre: fd.get('nombre'), fechaHora: fd.get('fechaHora'), lugar: fd.get('lugar') };
+                if (editingCom) { await updateDoc(getDocPath('comisiones', editingCom.id), { ...data, updatedAt: Date.now() }); setEditingCom(null); } 
+                else { await setDoc(getDocPath('comisiones', `com_${Date.now()}`), { actividadId: selectedAct.id, ...data, createdAt: Date.now() }); } e.target.reset();
+            };
+
+            return (
+                <div className="space-y-6">
+                <h2 className="text-2xl font-bold text-gray-800">Estructura y Asignaciones</h2>
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                    <div className="bg-white rounded-lg shadow border border-gray-100 p-4">
+                        <div className="flex justify-between items-center mb-4"><h3 className="font-bold text-lg">1. Actividades</h3>{editingAct && <button onClick={() => setEditingAct(null)} className="text-xs text-red-500 hover:underline">Cancelar edición</button>}</div>
+                        <form key={editingAct ? editingAct.id : 'new-act'} onSubmit={guardarActividad} className="space-y-3 mb-6 bg-gray-50 p-3 rounded-lg border border-gray-200">
+                            <input required name="nombre" defaultValue={editingAct?.nombre} placeholder="Nombre de Actividad" className="input-field text-sm" />
+                            <input name="descripcion" defaultValue={editingAct?.descripcion} placeholder="Descripción (opcional)" className="input-field text-sm" />
+                            <div className="flex gap-2"><input type="date" required name="fechaInicio" defaultValue={editingAct?.fechaInicio} className="input-field text-sm" /><input type="date" required name="fechaFin" defaultValue={editingAct?.fechaFin} className="input-field text-sm" /></div>
+                            <button type="submit" className={`${editingAct ? 'bg-orange-500 hover:bg-orange-600' : 'bg-blue-600 hover:bg-blue-700'} text-white w-full py-2 rounded-lg text-sm font-medium transition-colors`}>{editingAct ? 'Guardar' : 'Crear Actividad'}</button>
+                        </form>
+                        <ul className="space-y-2 max-h-[400px] overflow-y-auto pr-1">
+                            {actividades.map(a => (
+                            <li key={a.id} className={`p-3 rounded-lg border transition-colors ${selectedAct?.id === a.id ? 'border-blue-500 bg-blue-50' : 'border-gray-200 hover:bg-gray-50'}`}>
+                                <div className="flex justify-between items-start">
+                                <div className="cursor-pointer flex-1" onClick={() => { setSelectedAct(a); setSelectedCom(null); setEditingCom(null); }}>
+                                    <div className="font-medium text-sm">{a.nombre}</div><div className="text-xs text-gray-500">{a.fechaInicio} al {a.fechaFin}</div>
+                                </div>
+                                <button onClick={(e) => { e.stopPropagation(); setEditingAct(a); }} className="text-gray-400 hover:text-orange-500 p-1"><Edit2 size={16} /></button>
+                                </div>
+                            </li>
+                            ))}
+                        </ul>
+                    </div>
+
+                    <div className="bg-white rounded-lg shadow border border-gray-100 p-4">
+                        <div className="flex justify-between items-center mb-4"><h3 className="font-bold text-lg">2. Comisiones</h3>{editingCom && <button onClick={() => setEditingCom(null)} className="text-xs text-red-500 hover:underline">Cancelar</button>}</div>
+                        {!selectedAct ? <p className="text-sm text-gray-500 text-center py-8 bg-gray-50 rounded-lg border border-dashed">Selecciona una actividad</p> : (
+                            <>
+                            <form key={editingCom ? editingCom.id : 'new-com'} onSubmit={guardarComision} className="space-y-3 mb-6 bg-gray-50 p-3 rounded-lg border border-gray-200">
+                                <input required name="nombre" defaultValue={editingCom?.nombre} placeholder="Nombre Comisión" className="input-field text-sm" />
+                                <div className="flex gap-2"><input type="datetime-local" required name="fechaHora" defaultValue={editingCom?.fechaHora} className="input-field text-sm" /><input required name="lugar" defaultValue={editingCom?.lugar} placeholder="Lugar" className="input-field text-sm" /></div>
+                                <button type="submit" className={`${editingCom ? 'bg-orange-500 hover:bg-orange-600 text-white' : 'btn-secondary'} w-full py-2 text-sm font-medium transition-colors`}>{editingCom ? 'Guardar' : 'Agregar'}</button>
+                            </form>
+                            <ul className="space-y-2 max-h-[400px] overflow-y-auto pr-1">
+                                {comisionesFiltradas.map(c => (
+                                <li key={c.id} className={`p-3 rounded-lg border transition-colors ${selectedCom?.id === c.id ? 'border-green-500 bg-green-50' : 'border-gray-200 hover:bg-gray-50'}`}>
+                                    <div className="flex justify-between items-start">
+                                    <div className="cursor-pointer flex-1" onClick={() => setSelectedCom(c)}><div className="font-medium text-sm">{c.nombre}</div><div className="text-xs text-gray-500">{c.lugar}</div></div>
+                                    <button onClick={(e) => { e.stopPropagation(); setEditingCom(c); }} className="text-gray-400 hover:text-orange-500 p-1"><Edit2 size={16} /></button>
+                                    </div>
+                                </li>
+                                ))}
+                                {comisionesFiltradas.length === 0 && <li className="text-xs text-gray-500 text-center py-4">No hay comisiones</li>}
+                            </ul>
+                            </>
+                        )}
+                    </div>
+
+                    <div className="bg-white rounded-lg shadow border border-gray-100 p-4">
+                        <h3 className="font-bold text-lg mb-4">3. Asignación Masiva</h3>
+                        {!selectedCom ? <p className="text-sm text-gray-500 text-center py-8">Selecciona una comisión</p> : (
+                            <AsignacionMasiva comision={selectedCom} comisiones={comisiones} trabajadores={trabajadores} asignaciones={asignaciones} />
+                        )}
+                    </div>
+                </div>
+                </div>
+            );
+        }
+
+        function AsignacionMasiva({ comision, comisiones, trabajadores, asignaciones }) {
+            const [filtro, setFiltro] = useState(''); const [mensajeLocal, setMensajeLocal] = useState(null);
+            
+            const asignadosIds = useMemo(() => asignaciones.filter(a => a.comisionId === comision.id).map(a => a.trabajadorId), [asignaciones, comision.id]);
+            const asignacionesOtras = useMemo(() => {
+                const mapa = {};
+                comisiones.filter(c => c.actividadId === comision.actividadId && c.id !== comision.id).forEach(c => {
+                asignaciones.filter(a => a.comisionId === c.id).forEach(a => { if (!mapa[a.trabajadorId]) mapa[a.trabajadorId] = []; mapa[a.trabajadorId].push(c.nombre); });
+                }); return mapa;
+            }, [comisiones, asignaciones, comision]);
+
+            const [seleccionados, setSeleccionados] = useState(asignadosIds);
+            useEffect(() => setSeleccionados(asignadosIds), [asignadosIds]);
+
+            const mostrarAviso = (texto, tipo = 'warning') => { setMensajeLocal({ texto, tipo }); setTimeout(() => setMensajeLocal(null), 4500); };
+
+            const toggleSeleccion = (t) => {
+                setSeleccionados(prev => {
+                if (prev.includes(t.id)) return prev.filter(x => x !== t.id);
+                if (asignacionesOtras[t.id]) mostrarAviso(`⚠️ ${t.nombre} ya está en: ${asignacionesOtras[t.id].join(', ')}`);
+                return [...prev, t.id];
+                });
+            };
+
+            const trabajadoresFiltrados = trabajadores.filter(t => (t.nombre || '').toLowerCase().includes(filtro.toLowerCase()) || (t.dni || '').includes(filtro));
+            const seleccionarTodos = () => {
+                const list = trabajadoresFiltrados.map(t => t.id);
+                if (seleccionados.length === list.length) setSeleccionados([]);
+                else {
+                const conConflicto = list.filter(id => asignacionesOtras[id] && !seleccionados.includes(id));
+                if (conConflicto.length > 0) mostrarAviso(`⚠️ ${conConflicto.length} trabajadores ya están en otras comisiones.`);
+                setSeleccionados(list);
+                }
+            };
+
+            const guardarAsignaciones = async () => {
+                const batch = writeBatch(db);
+                asignaciones.filter(a => a.comisionId === comision.id).forEach(a => batch.delete(getDocPath('asignaciones', a.id)));
+                seleccionados.forEach(trabId => {
+                const t = trabajadores.find(t => t.id === trabId);
+                if(t) batch.set(getDocPath('asignaciones', `${comision.id}_${trabId}`), { comisionId: comision.id, trabajadorId: trabId, nombre: t.nombre || '', dni: t.dni || '', cargo: t.cargo || '', asignadoEn: Date.now() });
+                });
+                await batch.commit(); mostrarAviso("Asignaciones guardadas.", "success");
+            };
+
+            return (
+                <div className="flex flex-col h-full relative">
+                <div className="mb-3"><input type="text" placeholder="Buscar por nombre..." className="input-field text-sm" value={filtro} onChange={e => setFiltro(e.target.value)} /></div>
+                <div className="flex justify-between items-center mb-2 text-xs font-medium text-gray-500"><span>{seleccionados.length} seleccionados</span><button onClick={seleccionarTodos} className="text-blue-600 hover:underline">Marcar Todos</button></div>
+                <div className="flex-1 overflow-y-auto border border-gray-200 rounded-md p-2 mb-4 max-h-[300px]">
+                    {trabajadoresFiltrados.map(t => (
+                    <label key={t.id} className="flex items-start gap-2 p-2 hover:bg-gray-50 rounded cursor-pointer border-b border-gray-100 last:border-0">
+                        <input type="checkbox" checked={seleccionados.includes(t.id)} onChange={() => toggleSeleccion(t)} className="w-4 h-4 mt-0.5 text-blue-600 rounded" />
+                        <div className="flex flex-col flex-1"><span className="text-sm font-medium">{t.nombre}</span><span className="text-xs text-gray-500">{t.dni}</span>{asignacionesOtras[t.id] && <span className="text-[10px] text-orange-600 font-bold mt-1 bg-orange-50 px-1.5 py-0.5 rounded-sm w-fit">⚠️ En: {asignacionesOtras[t.id].join(', ')}</span>}</div>
+                    </label>
+                    ))}
+                </div>
+                {mensajeLocal && <div className={`mb-3 p-2 rounded text-xs font-bold flex items-center gap-2 animate-fade-in ${mensajeLocal.tipo === 'success' ? 'bg-green-100 text-green-800' : 'bg-orange-100 text-orange-800'}`}>{mensajeLocal.tipo === 'success' ? <Check size={14} /> : <AlertCircle size={14} />} {mensajeLocal.texto}</div>}
+                <button onClick={guardarAsignaciones} className="btn-primary w-full text-sm mt-auto"><Save size={16} /> Guardar</button>
+                </div>
+            );
+        }
+
+        function EscanerView({ actividades, comisiones, asignaciones, asistencias, trabajadores }) {
+            const [actId, setActId] = useState(''); const [comId, setComId] = useState('');
+            const [codigoManual, setCodigoManual] = useState(''); const [mensaje, setMensaje] = useState(null);
+            const [scannerLoadError, setScannerLoadError] = useState(false); const scannerRef = useRef(null);
+
+            const comisionesDisponibles = comisiones.filter(c => c.actividadId === actId);
+
+            useEffect(() => {
+                if (!window.Html5QrcodeScanner) {
+                const script = document.createElement('script'); script.src = "https://unpkg.com/html5-qrcode"; script.async = true;
+                script.onload = () => console.log("QR loaded"); script.onerror = () => setScannerLoadError(true); document.body.appendChild(script);
+                }
+            }, []);
+
+            useEffect(() => {
+                if (comId && window.Html5QrcodeScanner && !scannerRef.current) {
+                const scanner = new window.Html5QrcodeScanner("reader", { fps: 10, qrbox: { width: 250, height: 250 } }, false);
+                scannerRef.current = scanner;
+                scanner.render((decodedText) => {
+                    scanner.pause(); procesarLectura(decodedText);
+                    setTimeout(() => { if (scannerRef.current) scannerRef.current.resume(); }, 2000);
+                }, () => {});
+                }
+                return () => { if (scannerRef.current) { scannerRef.current.clear().catch(e => console.error(e)); scannerRef.current = null; } };
+            }, [comId]);
+
+            const mostrarMensaje = (tipo, texto) => { setMensaje({ tipo, texto }); setTimeout(() => setMensaje(null), 3000); };
+
+            const procesarLectura = async (codigo) => {
+                if (!codigo) return;
+                const trabajador = trabajadores.find(t => t.dni === codigo || t.codigo === codigo);
+                if (!trabajador) return mostrarMensaje('error', `Código no registrado: ${codigo}`);
+                
+                const estaAsignado = asignaciones.some(a => a.comisionId === comId && a.trabajadorId === trabajador.id);
+                if (!estaAsignado) return mostrarMensaje('error', `${trabajador.nombre} NO está asignado.`);
+                
+                const yaRegistro = asistencias.some(a => a.comisionId === comId && a.trabajadorId === trabajador.id);
+                if (yaRegistro) return mostrarMensaje('error', `Asistencia ya registrada hoy: ${trabajador.nombre}`);
+
+                await setDoc(getDocPath('asistencias', `ast_${Date.now()}_${Math.floor(Math.random()*1000)}`), {
+                comisionId: comId, actividadId: actId, trabajadorId: trabajador.id, nombre: trabajador.nombre, dni: trabajador.dni, fecha: serverTimestamp(), tipo: 'entrada'
+                });
+                mostrarMensaje('success', `¡Ingreso aprobado! ${trabajador.nombre}`); setCodigoManual('');
+            };
+
+            const asistenciasDeComision = asistencias.filter(a => a.comisionId === comId);
+
+            return (
+                <div className="max-w-4xl mx-auto space-y-6">
+                <h2 className="text-2xl font-bold text-gray-800 text-center">Control de Asistencia</h2>
+                <div className="bg-white p-6 rounded-lg shadow border border-gray-100">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
+                    <div><label className="block text-sm mb-1">Actividad</label><select className="input-field" value={actId} onChange={(e) => { setActId(e.target.value); setComId(''); }}><option value="">-- Seleccionar --</option>{actividades.map(a => <option key={a.id} value={a.id}>{a.nombre}</option>)}</select></div>
+                    <div><label className="block text-sm mb-1">Comisión</label><select className="input-field" value={comId} onChange={(e) => setComId(e.target.value)} disabled={!actId}><option value="">-- Seleccionar --</option>{comisionesDisponibles.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}</select></div>
+                    </div>
+                    {comId ? (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+                        <div className="flex flex-col items-center border border-gray-200 rounded-lg p-4 bg-gray-50">
+                        <h3 className="font-bold text-gray-700 mb-2">Escanear Código</h3>
+                        <div id="reader" className="w-full max-w-[300px] min-h-[250px] bg-black rounded shadow-inner flex items-center justify-center text-white">{!window.Html5QrcodeScanner && !scannerLoadError ? "Cargando cámara..." : ""}{scannerLoadError && "Error librería."}</div>
+                        <div className="w-full mt-6">
+                            <form onSubmit={(e) => { e.preventDefault(); procesarLectura(codigoManual); }} className="flex gap-2 mt-2"><input type="text" placeholder="DNI manual" className="input-field" value={codigoManual} onChange={e => setCodigoManual(e.target.value)} /><button type="submit" className="btn-primary">Validar</button></form>
+                        </div>
+                        {mensaje && <div className={`mt-4 w-full p-3 rounded-lg flex items-center gap-2 ${mensaje.tipo === 'success' ? 'bg-green-100 text-green-800' : 'bg-red-100 text-red-800'}`}>{mensaje.tipo === 'success' ? <Check size={20} /> : <AlertCircle size={20} />} <span className="font-medium text-sm">{mensaje.texto}</span></div>}
+                        </div>
+                        <div>
+                        <div className="flex justify-between items-center mb-4"><h3 className="font-bold text-gray-700">Asistencias</h3><span className="px-3 py-1 bg-blue-100 text-blue-800 rounded-full text-xs font-bold">Total: {asistenciasDeComision.length}</span></div>
+                        <div className="space-y-2 max-h-[400px] overflow-y-auto">
+                            {asistenciasDeComision.sort((a,b) => (b.fecha?.toMillis() || 0) - (a.fecha?.toMillis() || 0)).map(ast => (
+                            <div key={ast.id} className="p-3 bg-white border border-gray-100 rounded-lg flex justify-between items-center">
+                                <div><p className="font-medium text-sm">{ast.nombre}</p><p className="text-xs text-gray-500">{ast.dni}</p></div>
+                                <div className="text-xs text-gray-400">{ast.fecha ? new Date(ast.fecha.toDate()).toLocaleTimeString() : '...'}</div>
+                            </div>
+                            ))}
+                        </div>
+                        </div>
+                    </div>
+                    ) : <div className="text-center py-12 text-gray-400 flex flex-col items-center"><ScanLine size={48} className="mb-4 opacity-50" /><p>Selecciona actividad y comisión.</p></div>}
+                </div>
+                </div>
+            );
+        }
+
+        function ReportesView({ actividades, comisiones, asignaciones, asistencias, trabajadores }) {
+            const [actId, setActId] = useState(''); const [comId, setComId] = useState(''); const [isReady, setIsReady] = useState(false);
+            const comisionesDisponibles = comisiones.filter(c => c.actividadId === actId);
+
+            useEffect(() => {
+                if (!document.getElementById('jspdf-script')) {
+                const s1 = document.createElement('script'); s1.id = 'jspdf-script'; s1.src = "https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"; document.body.appendChild(s1);
+                s1.onload = () => { const s2 = document.createElement('script'); s2.id = 'jspdf-autotable-script'; s2.src = "https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.31/jspdf.plugin.autotable.min.js"; document.body.appendChild(s2); s2.onload = () => setIsReady(true); };
+                } else setIsReady(true);
+            }, []);
+
+            const generarPDF = () => {
+                if (!isReady || !window.jspdf) return; const { jsPDF } = window.jspdf; const doc = new jsPDF();
+                const act = actividades.find(a => a.id === actId); if (!act) return;
+
+                if (comId) {
+                const com = comisiones.find(c => c.id === comId);
+                doc.setFontSize(18); doc.text("Reporte de Asistencia", 14, 20); doc.setFontSize(11); doc.text(`Actividad: ${act.nombre}`, 14, 30); doc.text(`Comisión: ${com.nombre}`, 14, 36);
+                const asignados = asignaciones.filter(a => a.comisionId === comId); const asistieron = asistencias.filter(a => a.comisionId === comId);
+                const tableData = asignados.map(asig => {
+                    const ast = asistieron.find(a => a.trabajadorId === asig.trabajadorId);
+                    return [asig.dni || '', asig.nombre || '', ast ? 'SÍ' : 'NO', ast && ast.fecha ? new Date(ast.fecha.toDate()).toLocaleTimeString() : '-'];
+                });
+                doc.autoTable({ startY: 45, head: [['DNI', 'Nombre', 'Asistió', 'Hora']], body: tableData });
+                doc.save(`Reporte_${com.nombre}.pdf`);
+                } else {
+                doc.setFontSize(18); doc.text("Reporte General", 14, 20); doc.setFontSize(11); doc.text(`Actividad: ${act.nombre}`, 14, 30);
+                let currentY = 40;
+                comisiones.filter(c => c.actividadId === actId).forEach(com => {
+                    const asignados = asignaciones.filter(a => a.comisionId === com.id); const asistieron = asistencias.filter(a => a.comisionId === com.id);
+                    doc.text(`Comisión: ${com.nombre} (${asistieron.length}/${asignados.length})`, 14, currentY);
+                    const tableData = asignados.map(asig => {
+                        const ast = asistieron.find(a => a.trabajadorId === asig.trabajadorId); return [asig.dni || '', asig.nombre || '', ast ? 'SÍ' : 'NO'];
+                    });
+                    doc.autoTable({ startY: currentY + 5, head: [['DNI', 'Nombre', 'Asistió']], body: tableData });
+                    currentY = doc.lastAutoTable.finalY + 15;
+                });
+                doc.save(`Reporte_General_${act.nombre}.pdf`);
+                }
+            };
+
+            return (
+                <div className="max-w-4xl mx-auto space-y-6">
+                <h2 className="text-2xl font-bold text-gray-800">Generación de Reportes PDF</h2>
+                <div className="bg-white p-6 rounded-lg shadow border border-gray-100">
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
+                    <div><label className="block text-sm mb-1">Actividad</label><select className="input-field" value={actId} onChange={(e) => { setActId(e.target.value); setComId(''); }}><option value="">-- Seleccionar --</option>{actividades.map(a => <option key={a.id} value={a.id}>{a.nombre}</option>)}</select></div>
+                    <div><label className="block text-sm mb-1">Comisión (Opcional)</label><select className="input-field" value={comId} onChange={(e) => setComId(e.target.value)} disabled={!actId}><option value="">Todas</option>{comisionesDisponibles.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}</select></div>
+                    </div>
+                    <button onClick={generarPDF} disabled={!actId || !isReady} className="btn-primary"><Download size={20} /> {isReady ? 'Descargar PDF' : 'Cargando...'}</button>
+                </div>
+                </div>
+            );
+        }
+
+        function NavItem({ icon, label, active, onClick }) { return <button onClick={onClick} className={`w-full flex items-center gap-3 px-4 py-3 rounded-lg ${active ? 'bg-blue-50 text-blue-700' : 'text-gray-600 hover:bg-gray-50'}`}>{icon} <span>{label}</span></button>; }
+        function StatCard({ title, value, icon }) { return <div className="bg-white p-6 rounded-lg shadow border border-gray-100 flex items-center gap-4"><div className="p-3 bg-gray-50 rounded-full">{icon}</div><div><p className="text-sm text-gray-500 font-medium">{title}</p><p className="text-2xl font-bold text-gray-800">{value}</p></div></div>; }
+
+        // Renderizado Final en el navegador
+        const root = createRoot(document.getElementById('root'));
+        root.render(<App />);
+
+    </script>
+</body>
+</html>
